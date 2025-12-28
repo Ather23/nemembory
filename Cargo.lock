@@ -2070,7 +2070,7 @@ dependencies = [
 [[package]]
 name = "rig-core"
 version = "0.24.0"
-source = "git+https://github.com/0xPlaygrounds/rig#59a1bb145f18837e0b8e0e2cdd920f5a099a0440"
+source = "git+https://github.com/0xPlaygrounds/rig/#59a1bb145f18837e0b8e0e2cdd920f5a099a0440"
 dependencies = [
  "as-any",
  "async-stream",

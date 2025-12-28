@@ -1,6 +1,6 @@
-use futures::{ StreamExt, stream };
-use nemembory_core::{ ModelProvider, NememboryAgent };
-use std::io::{ self, Write };
+use futures::{StreamExt, stream};
+use nemembory_core::{ModelProvider, NememboryAgent};
+use std::io::{self, Write};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -12,11 +12,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut agent = NememboryAgent::new(
         "cli_agent",
         task,
-        ModelProvider::OpenRouter("anthropic/claude-haiku-4.5".to_string())
+        ModelProvider::OpenRouter("anthropic/claude-haiku-4.5".to_string()),
     )
-        .create_working_directory("D:\\agents")
-        .default_handlers()
-        .default_hooks();
+    .create_working_directory("D:\\agents")
+    .default_handlers()
+    .default_hooks();
 
     // Run the agent with a sample prompt that triggers a tool call
     let prompt = "Run the shell command 'echo hello world'";
@@ -38,15 +38,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
-    // match agent.run(prompt, 5).await {
-    //     Ok(response) => {
-    //         println!("\n--- Agent Response ---");
-    //         println!("{}", response);
-    //     }
-    //     Err(e) => {
-    //         eprintln!("Error running agent: {}", e);
-    //     }
-    // }
 
     Ok(())
 }

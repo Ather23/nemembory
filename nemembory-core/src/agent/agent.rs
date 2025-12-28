@@ -7,15 +7,15 @@ use rig::{
 };
 use std::pin::Pin;
 
-use serde::{ Deserialize, Serialize };
-use std::sync::Arc;
-use crate::{ ModelProvider, agent::{ FileHandler, build_runnable_agent, hooks::LlmResponseHooks } };
 use crate::hooks::{
-    log_tool_call,
-    log_tool_call_result,
     WriteToolLogToFile,
     WriteToolResultToFile,
+    log_tool_call,
+    log_tool_call_result,
 };
+use crate::{ ModelProvider, agent::{ FileHandler, build_runnable_agent, hooks::LlmResponseHooks } };
+use serde::{ Deserialize, Serialize };
+use std::sync::Arc;
 
 /// A boxed error type for streaming operations
 pub type StreamError = Box<dyn std::error::Error + Send + Sync>;
@@ -89,9 +89,9 @@ impl NememboryAgent {
             let result_file_handler = WriteToolResultToFile::new(&result_path);
             let mut hooks = self.hooks.take().unwrap_or_else(LlmResponseHooks::new);
             hooks.add_tool_call_callback(move |params| file_handler.write_to_file(params));
-            hooks.add_tool_call_result_callback(move |params|
+            hooks.add_tool_call_result_callback(move |params| {
                 result_file_handler.write_to_file(params)
-            );
+            });
             self.hooks = Some(hooks);
         }
         self
@@ -124,13 +124,18 @@ impl NememboryAgent {
         }
     }
 
-    pub fn run_stream(&self, prompt: &str, max_turns: usize) -> AgentStream<'_> {
+    pub fn run_stream_with_hooks(
+        &self,
+        prompt: &str,
+        max_turns: usize,
+        hooks: &LlmResponseHooks
+    ) -> AgentStream<'_> {
         let messages = self.messages
             .iter()
             .map(|m| m.clone().into())
             .collect::<Vec<rig::message::Message>>();
 
-        self.agent.run_stream(prompt, &messages, max_turns)
+        self.agent.run_stream(prompt, &messages, max_turns, hooks)
     }
 
     pub async fn add_message(&mut self, message: Message) {
@@ -162,7 +167,8 @@ pub trait RunnableAgent: Send + Sync {
         &self,
         prompt: &str,
         messages: &Vec<rig::message::Message>,
-        max_turns: usize
+        max_turns: usize,
+        hooks: &LlmResponseHooks
     ) -> AgentStream<'_>;
 }
 
@@ -186,7 +192,8 @@ impl<M: CompletionModel + Send + Sync + 'static> RunnableAgent for rig::agent::A
         &self,
         prompt: &str,
         messages: &Vec<rig::message::Message>,
-        _max_turns: usize
+        _max_turns: usize,
+        hooks: &LlmResponseHooks
     ) -> AgentStream<'_> {
         let messages = messages.to_vec();
         let prompt = prompt.to_string();
@@ -194,7 +201,6 @@ impl<M: CompletionModel + Send + Sync + 'static> RunnableAgent for rig::agent::A
         Box::pin(
             async_stream::stream! {
                 let mut stream = self.stream_chat(&prompt, messages).await;
-
                 while let Some(result) = stream.next().await {
                     match result {
                         Ok(multi) => {
@@ -204,14 +210,93 @@ impl<M: CompletionModel + Send + Sync + 'static> RunnableAgent for rig::agent::A
                                 ) => {
                                     match streamed_assistant_content {
                                         rig::streaming::StreamedAssistantContent::Text(text) => {
-                                            yield Ok(text.text().to_string());
+                                            // Call completion response callback for text
+                                            let mut params = std::collections::HashMap::new();
+                                            params.insert(
+                                                "content".to_string(),
+                                                text.text.to_string()
+                                            );
+                                            params.insert(
+                                                "role".to_string(),
+                                                "Assistant".to_string()
+                                            );
+                                            hooks.on_completion_response_callback
+                                                .iter()
+                                                .for_each(|cb| cb(params.clone()));
+                                            let response = AgentResponse {
+                                                response: vec![text.text.to_string()],
+                                                response_type: ResponseType::Text,
+                                            };
+                                            yield Ok(serde_json::to_string(&response).unwrap());
                                         }
-                                        rig::streaming::StreamedAssistantContent::ToolCall(_) => {}
+                                        rig::streaming::StreamedAssistantContent::ToolCall(tc) => {
+                                            // Call tool call callback
+                                            let mut params = std::collections::HashMap::new();
+                                            params.insert(
+                                                "tool_name".to_string(),
+                                                tc.function.name.clone()
+                                            );
+                                            params.insert(
+                                                "args".to_string(),
+                                                serde_json
+                                                    ::to_string(&tc.function.args)
+                                                    .unwrap_or_default()
+                                            );
+                                            hooks.on_tool_call_callback
+                                                .iter()
+                                                .for_each(|cb| cb(params.clone()));
+                                            let response = AgentResponse {
+                                                response: vec![
+                                                    serde_json
+                                                        ::to_string(&tc)
+                                                        .unwrap_or_else(|_| "{}".to_string())
+                                                ],
+                                                response_type: ResponseType::ToolCall,
+                                            };
+                                            yield Ok(serde_json::to_string(&response).unwrap());
+                                        }
                                         rig::streaming::StreamedAssistantContent::ToolCallDelta {
                                             ..
-                                        } => {}
-                                        rig::streaming::StreamedAssistantContent::Reasoning(_) => {}
-                                        rig::streaming::StreamedAssistantContent::Final(_) => {}
+                                        } => {
+                                            // Optionally call a delta callback if needed
+                                            let response = AgentResponse {
+                                                response: vec!["tool_call_delta".to_string()],
+                                                response_type: ResponseType::ToolCallDelta,
+                                            };
+                                            yield Ok(serde_json::to_string(&response).unwrap());
+                                        }
+                                        rig::streaming::StreamedAssistantContent::Reasoning(
+                                            reasoning,
+                                        ) => {
+                                            // Call completion response callback for reasoning
+                                            let mut params = std::collections::HashMap::new();
+                                            params.insert(
+                                                "content".to_string(),
+                                                reasoning.reasoning.join("\n")
+                                            );
+                                            params.insert(
+                                                "role".to_string(),
+                                                "Assistant-Reasoning".to_string()
+                                            );
+                                            hooks.on_completion_response_callback
+                                                .iter()
+                                                .for_each(|cb| cb(params.clone()));
+                                            let response = AgentResponse {
+                                                response: reasoning.reasoning.clone(),
+                                                response_type: ResponseType::Reasoning,
+                                            };
+                                            yield Ok(serde_json::to_string(&response).unwrap());
+                                        }
+                                        rig::streaming::StreamedAssistantContent::Final(
+                                            _final_content,
+                                        ) => {
+                                            // Optionally call a final callback if needed
+                                            let response = AgentResponse {
+                                                response: vec!["final_content".to_string()],
+                                                response_type: ResponseType::Final,
+                                            };
+                                            yield Ok(serde_json::to_string(&response).unwrap());
+                                        }
                                     }
                                 }
                                 MultiTurnStreamItem::StreamUserItem(_) => {}
@@ -227,6 +312,20 @@ impl<M: CompletionModel + Send + Sync + 'static> RunnableAgent for rig::agent::A
             }
         )
     }
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct AgentResponse {
+    pub response: Vec<String>,
+    pub response_type: ResponseType,
+}
+#[derive(Clone, Serialize, Deserialize, Debug)]
+enum ResponseType {
+    Text,
+    ToolCall,
+    ToolCallDelta,
+    Reasoning,
+    Final,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
